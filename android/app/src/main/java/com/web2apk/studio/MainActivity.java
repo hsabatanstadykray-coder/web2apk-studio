@@ -10,6 +10,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebSettings;
 import android.view.WindowManager;
+import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewClientCompat;
 
 public class MainActivity extends Activity {
     private WebView web;
@@ -37,9 +39,19 @@ public class MainActivity extends Activity {
                 catch (Exception ex) { fileCallback = null; return false; }
             }
         });
-        web.setWebViewClient(new WebViewClient());
+        final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                .build();
+        web.setWebViewClient(new WebViewClientCompat() {
+            @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, android.webkit.WebResourceRequest request) {
+                return assetLoader.shouldInterceptRequest(request.getUrl());
+            }
+            @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+                return assetLoader.shouldInterceptRequest(android.net.Uri.parse(url));
+            }
+        });
         setContentView(web);
-        web.loadUrl("file:///android_asset/web/index.html");
+        web.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
