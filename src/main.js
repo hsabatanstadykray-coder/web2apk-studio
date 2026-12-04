@@ -57,7 +57,7 @@ async function buildZip(b){const zip=new JSZip();
 
 app.addEventListener('click',async e=>{
   const tab=e.target.closest('[data-tab]');if(tab){active=tab.dataset.tab;render();return}
-  if(e.target.closest('[data-close]')){document.querySelector('#modal-root').innerHTML='';return}
+  if(e.target.closest('button[data-close]')||e.target.classList.contains('scrim')){document.querySelector('#modal-root').innerHTML='';return}
   const open=e.target.closest('[data-open]');if(open){currentProject=open.dataset.open;active='project';render();return}
   const dp=e.target.closest('[data-delete-project]');if(dp){e.stopPropagation();state.projects=state.projects.filter(x=>x.id!==dp.dataset.deleteProject);save();render();return}
   const db=e.target.closest('[data-delete-build]');if(db){state.builds=state.builds.filter(x=>x.id!==db.dataset.deleteBuild);save();render();return}

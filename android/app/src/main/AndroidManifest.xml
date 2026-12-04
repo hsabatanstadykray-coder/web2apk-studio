@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:theme="@android:style/Theme.Material.Light.NoActionBar" android:label="Web2APK Studio" android:usesCleartextTraffic="true" android:hardwareAccelerated="true">
-        <activity android:name=".MainActivity" android:configChanges="orientation|screenSize" android:exported="true">
+    <application android:theme="@style/Theme.Web2Apk.Starting" android:label="Web2APK Studio" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:usesCleartextTraffic="true" android:hardwareAccelerated="true">
+        <activity android:name=".NativeActivity" android:windowSoftInputMode="adjustResize" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
     </application>

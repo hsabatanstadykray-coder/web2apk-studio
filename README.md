@@ -1,6 +1,6 @@
 # Web2APK Studio
 
-واجهة عربية لإنشاء مشاريع Android WebView من رابط موقع أو ملفات HTML/CSS/JavaScript والصور. تحفظ المشاريع محلياً في المتصفح، وتجهز مشروع Gradle ZIP يحتوي سير عمل GitHub Actions لبناء APK وAAB.
+تطبيق Android أصلي بواجهات Jetpack Compose، مع شاشة بدء وأيقونة مخصصتين. ينشئ مشاريع Android من رابط أو ملفات HTML/CSS/JavaScript والصور، ويحفظها على الجهاز، ثم يصدّر مشروع Gradle ZIP للبناء إلى APK وAAB عبر GitHub Actions. توجد أيضاً نسخة ويب قابلة للتثبيت.
 
 ## تشغيل واجهة الويب
 
@@ -9,7 +9,7 @@ npm install
 npm run start
 ```
 
-## بناء تطبيق Web2APK Studio نفسه
+## بناء تطبيق Web2APK Studio الأصلي
 
 ```sh
 npm ci
@@ -19,7 +19,7 @@ cp -R dist/. android/app/src/main/assets/web/
 gradle -p android assembleDebug bundleDebug
 ```
 
-سير عمل GitHub Actions يبني التطبيق ويُرفق APK وAAB، وينشر نسخة الويب إلى GitHub Pages. بعد أول نشر فعّل Pages من إعدادات المستودع واختر GitHub Actions كمصدر.
+سير عمل GitHub Actions يبني التطبيق الأصلي ويُرفق APK وAAB، وينشر نسخة الويب إلى GitHub Pages.
 
 ## بناء التطبيق الذي أنشأته
 
