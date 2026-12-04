@@ -1,6 +1,7 @@
 package com.web2apk.studio
 
 import android.content.Intent
+import android.app.Activity
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -80,7 +83,27 @@ class NativeActivity : ComponentActivity() {
     var createFiles by remember { mutableStateOf(emptyList<SiteFile>()) }
     var createMode by remember { mutableStateOf(false) }
     var pendingBuild by remember { mutableStateOf<AppBuild?>(null) }
+    var token by remember { mutableStateOf(GitHubTokenStore.read(context)) }
+    var tokenDialog by remember { mutableStateOf(false) }
+    var tokenDraft by remember { mutableStateOf("") }
+    var building by remember { mutableStateOf(false) }
+    var buildStage by remember { mutableStateOf("") }
+    var downloads by remember { mutableStateOf(emptyList<BuiltArtifact>()) }
+    var activeDownload by remember { mutableStateOf<BuiltArtifact?>(null) }
     val project = projects.firstOrNull { it.id == projectId }
+    fun runBuild(b: AppBuild) {
+        builds = listOf(b) + builds
+        NativeRepository.saveBuilds(context, builds)
+        pendingBuild = b
+        if (token.isBlank()) { tokenDraft = ""; tokenDialog = true; showPublish = false; tab = "builds" }
+        else {
+            showPublish = false; tab = "builds"
+            startRemoteBuild(context, token, b, scope,
+                onStage = { building = true; buildStage = it },
+                onSuccess = { output -> building = false; downloads = output; if (output.isEmpty()) message = "اكتمل البناء لكن لم يعثر على ملفات APK/AAB." },
+                onFailure = { error -> building = false; message = error })
+        }
+    }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
@@ -99,15 +122,26 @@ class NativeActivity : ComponentActivity() {
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val build = pendingBuild
         if (uri != null && build != null) scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { writeProjectZip(context, uri, build) } }
+            val result = withContext(Dispatchers.IO) { runCatching { val bytes = createProjectZip(context, build); context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("تعذر فتح الملف") } }
             message = if (result.isSuccess) "تم حفظ المشروع ZIP. ارفعه إلى GitHub لبناء APK وAAB." else "تعذر إنشاء ZIP: ${result.exceptionOrNull()?.message ?: "خطأ"}"
         }
+    }
+    val downloadPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val artifact = activeDownload
+        if (uri != null && artifact != null) scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(artifact.bytes) } ?: error("تعذر فتح الملف") } }
+            result
+                .onSuccess { message = "تم حفظ ${artifact.name}" }
+                .onFailure { message = "تعذر حفظ الملف: ${it.message ?: "خطأ"}" }
+            downloads = downloads.drop(1); activeDownload = null
+        } else if (artifact != null) { downloads = downloads.drop(1); activeDownload = null }
     }
     val inspectorPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch { message = withContext(Dispatchers.IO) { inspectPackage(context, uri) } }
     }
 
     LaunchedEffect(Unit) { delay(1300); splash = false }
+    LaunchedEffect(downloads, activeDownload) { if (activeDownload == null && downloads.isNotEmpty()) { activeDownload = downloads.first(); downloadPicker.launch(downloads.first().name) } }
     BackHandler(enabled = showCreate || showPublish || projectId != null || tab != "home") {
         when { showCreate -> showCreate = false; showPublish -> showPublish = false; projectId != null -> projectId = null; else -> tab = "home" }
     }
@@ -129,10 +163,7 @@ class NativeActivity : ComponentActivity() {
                                 projects = listOf(fresh) + projects; NativeRepository.saveProjects(context, projects); projectId = fresh.id; showCreate = false; createMode = false; createFiles = emptyList()
                             }
                         )
-                        showPublish && project != null -> PublishScreen(project!!, onBack = { showPublish = false }, onBuild = { result ->
-                            builds = listOf(result) + builds; NativeRepository.saveBuilds(context, builds); pendingBuild = result; showPublish = false; tab = "builds"
-                            exportPicker.launch("${result.name.replace(Regex("[^A-Za-z0-9_-]"), "_")}-android-project.zip")
-                        })
+                        showPublish && project != null -> PublishScreen(project!!, onBack = { showPublish = false }, onBuild = { runBuild(it) }, onExportZip = { pendingBuild = it; exportPicker.launch("${it.name.replace(Regex("[^A-Za-z0-9_-]"), "_")}-android-project.zip") })
                         project != null -> ProjectScreen(project!!,
                             onBack = { projectId = null },
                             onAddFiles = { createMode = false; filePicker.launch(arrayOf("text/html", "text/css", "text/javascript", "application/zip", "image/*", "font/*", "application/json")) },
@@ -154,6 +185,7 @@ class NativeActivity : ComponentActivity() {
                         )
                         tab == "builds" -> BuildsScreen(builds,
                             onExport = { b -> pendingBuild = b; exportPicker.launch("${b.name.replace(Regex("[^A-Za-z0-9_-]"), "_")}-android-project.zip") },
+                            onBuild = { runBuild(it) },
                             onDelete = { b -> builds = builds.filterNot { it.id == b.id }; NativeRepository.saveBuilds(context, builds) }
                         )
                         tab == "inspect" -> InspectorScreen(
@@ -162,6 +194,7 @@ class NativeActivity : ComponentActivity() {
                         )
                         else -> SettingsScreen(dark,
                             onDark = { dark = !dark; prefs.edit().putBoolean("dark", dark).apply() },
+                            onGitHub = { tokenDraft = ""; tokenDialog = true },
                             onClear = { projects = emptyList(); builds = emptyList(); NativeRepository.saveProjects(context, projects); NativeRepository.saveBuilds(context, builds); message = "تم مسح البيانات المحلية" },
                             onInspector = { tab = "inspect" }
                         )
@@ -172,6 +205,14 @@ class NativeActivity : ComponentActivity() {
                 LaunchedEffect(message) { delay(3200); message = "" }
                 Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp, start = 16.dp, end = 16.dp), shape = RoundedCornerShape(18.dp), color = Color(0xFF292D33), shadowElevation = 7.dp) { Text(message, color = Color.White, modifier = Modifier.padding(horizontal = 18.dp, vertical = 13.dp), fontSize = 13.sp) }
             }
+            if (tokenDialog) GitHubTokenDialog(tokenDraft, { tokenDraft = it }, onDismiss = { tokenDialog = false }, onSave = {
+                token = it.trim(); GitHubTokenStore.write(context, token); tokenDialog = false
+                pendingBuild?.let { b -> startRemoteBuild(context, token, b, scope,
+                    onStage = { building = true; buildStage = it },
+                    onSuccess = { output -> building = false; downloads = output; if (output.isEmpty()) message = "اكتمل البناء لكن لم يعثر على ملفات APK/AAB." },
+                    onFailure = { error -> building = false; message = error }) }
+            })
+            if (building) AlertDialog(onDismissRequest = { }, confirmButton = { }, title = { Text("جارٍ بناء التطبيق") }, text = { Column { LinearProgressIndicator(Modifier.fillMaxWidth()); Spacer(Modifier.height(14.dp)); Text(buildStage.ifBlank { "بدء البناء…" }) } })
         }
     }
 }
@@ -300,7 +341,7 @@ class NativeActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun PublishScreen(project: WebProject, onBack: () -> Unit, onBuild: (AppBuild) -> Unit) {
+@Composable private fun PublishScreen(project: WebProject, onBack: () -> Unit, onBuild: (AppBuild) -> Unit, onExportZip: (AppBuild) -> Unit) {
     var name by remember(project.id) { mutableStateOf(project.name.substringBefore('.').replaceFirstChar { it.uppercase() }) }
     var packageName by remember(project.id) { mutableStateOf("com.example." + project.name.substringBefore('.').lowercase().filter { it.isLetterOrDigit() }.ifBlank { "myapp" }) }
     var version by remember { mutableStateOf("1.0.0") }; var code by remember { mutableStateOf("1") }
@@ -321,11 +362,14 @@ class NativeActivity : ComponentActivity() {
             }
             if (error.isNotEmpty()) Text(error, color = Color(0xFFB8343C), modifier = Modifier.padding(9.dp))
         }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 19.dp, vertical = 9.dp)) {
         Button(onClick = {
             if (!packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) { error = "صيغة اسم الحزمة غير صحيحة، مثال: com.example.myapp"; return@Button }
             if (name.isBlank() || !version.matches(Regex("\\d+(\\.\\d+)*")) || (code.toIntOrNull() ?: 0) < 1) { error = "تحقق من اسم التطبيق ورقم الإصدار"; return@Button }
             error = ""; onBuild(AppBuild(UUID.randomUUID().toString(), project.id, name, packageName, version, code.toInt(), homepage, orientation, format, fullscreen, hideTitle, zoom, javascript, external, System.currentTimeMillis(), project.url, project.files))
-        }, modifier = Modifier.fillMaxWidth().padding(horizontal = 19.dp, vertical = 11.dp), shape = RoundedCornerShape(30.dp), contentPadding = PaddingValues(14.dp)) { Icon(Icons.Default.Check, null); Spacer(Modifier.width(8.dp)); Text("إنشاء ملفات Android") }
+        }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(30.dp), contentPadding = PaddingValues(14.dp)) { Icon(Icons.Default.Build, null); Spacer(Modifier.width(8.dp)); Text("بناء APK / AAB") }
+        TextButton(onClick = { if (packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) && name.isNotBlank()) onExportZip(AppBuild(UUID.randomUUID().toString(), project.id, name, packageName, version, code.toIntOrNull() ?: 1, homepage, orientation, format, fullscreen, hideTitle, zoom, javascript, external, System.currentTimeMillis(), project.url, project.files)) }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("تصدير مشروع ZIP فقط") }
+        }
     }
 }
 
@@ -337,16 +381,29 @@ class NativeActivity : ComponentActivity() {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) { Text(label, Modifier.weight(1f), fontSize = 14.sp); Switch(value, onChange) }
 }
 
-@Composable private fun BuildsScreen(builds: List<AppBuild>, onExport: (AppBuild) -> Unit, onDelete: (AppBuild) -> Unit) {
+@Composable private fun BuildsScreen(builds: List<AppBuild>, onExport: (AppBuild) -> Unit, onBuild: (AppBuild) -> Unit, onDelete: (AppBuild) -> Unit) {
     Column(Modifier.fillMaxSize().padding(horizontal = 17.dp)) {
         Text("البناءات", fontSize = 30.sp, modifier = Modifier.padding(vertical = 16.dp))
         if (builds.isEmpty()) Column(Modifier.fillMaxWidth().padding(top = 100.dp), horizontalAlignment = Alignment.CenterHorizontally) { Icon(Icons.Default.Inventory2, null, tint = AppBlue, modifier = Modifier.size(50.dp)); Spacer(Modifier.height(13.dp)); Text("لا توجد بناءات بعد", fontSize = 20.sp); Text("أنشئ مشروعاً لتجهيز تطبيق Android", color = AppMuted, modifier = Modifier.padding(9.dp)) }
         else LazyColumn(verticalArrangement = Arrangement.spacedBy(13.dp)) { items(builds, key = { it.id }) { b -> NativeCard {
             Row(verticalAlignment = Alignment.CenterVertically) { AppLogo(Modifier.size(43.dp), true); Spacer(Modifier.width(11.dp)); Column(Modifier.weight(1f)) { Text(b.name, fontSize = 18.sp, maxLines = 1); Text(b.packageName, color = AppBlueDark, fontSize = 12.sp, maxLines = 1); Text("v${b.version} · ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(b.created))}", color = AppMuted, fontSize = 11.sp) }; IconButton(onClick = { onDelete(b) }) { Icon(Icons.Default.DeleteOutline, "حذف", tint = AppMuted) } }
-            Spacer(Modifier.height(12.dp)); Button(onClick = { onExport(b) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp)) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(7.dp)); Text("تنزيل مشروع Android ZIP") }
-            Text("ارفع ZIP إلى GitHub للحصول على ${if (b.format == "both") "APK وAAB" else b.format.uppercase()} من Actions.", color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            Spacer(Modifier.height(12.dp)); Button(onClick = { onBuild(b) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp)) { Icon(Icons.Default.Build, null); Spacer(Modifier.width(7.dp)); Text("إعادة بناء APK / AAB") }
+            TextButton(onClick = { onExport(b) }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("تصدير مشروع ZIP فقط") }
         } } }
     }
+}
+
+@Composable private fun GitHubTokenDialog(value: String, onValue: (String) -> Unit, onDismiss: () -> Unit, onSave: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(onDismissRequest = onDismiss, shape = RoundedCornerShape(25.dp), title = { Text("ربط GitHub للبناء") },
+        text = { Column {
+            Text("سيُنشأ مستودع خاص لملفات موقعك، ثم يبني GitHub Actions التطبيق ويرجع APK/AAB.", fontSize = 14.sp, lineHeight = 21.sp)
+            Spacer(Modifier.height(11.dp)); OutlinedTextField(value, onValue, modifier = Modifier.fillMaxWidth(), label = { Text("GitHub Personal Access Token") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+            Text("يلزم رمز بصلاحيتَي repo وworkflow. يُحفظ مشفّراً في Android Keystore.", color = AppMuted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 8.dp))
+            TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/tokens/new?scopes=repo,workflow"))) } }) { Text("إنشاء رمز GitHub") }
+        } },
+        confirmButton = { Button(onClick = onSave, enabled = value.startsWith("ghp_") || value.startsWith("github_pat_")) { Text("حفظ ومتابعة البناء") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } })
 }
 
 @Composable private fun InspectorScreen(onPick: () -> Unit, onSigningInfo: () -> Unit) {
@@ -358,22 +415,23 @@ class NativeActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun SettingsScreen(dark: Boolean, onDark: () -> Unit, onClear: () -> Unit, onInspector: () -> Unit) {
+@Composable private fun SettingsScreen(dark: Boolean, onDark: () -> Unit, onGitHub: () -> Unit, onClear: () -> Unit, onInspector: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
         Icon(Icons.Default.Settings, null, tint = AppBlue, modifier = Modifier.padding(top = 27.dp).size(36.dp)); Text("الإعدادات", fontSize = 30.sp, modifier = Modifier.padding(vertical = 16.dp))
         NativeCard { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("الوضع الداكن", fontSize = 17.sp); Text("تغيير مظهر التطبيق", fontSize = 12.sp, color = AppMuted) }; Switch(dark, { onDark() }) } }
         NativeCard { Row(Modifier.fillMaxWidth().clickable(onClick = onClear), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.DeleteSweep, null); Spacer(Modifier.width(13.dp)); Column { Text("مسح البيانات المحلية", fontSize = 17.sp); Text("حذف المشاريع والبناءات المحفوظة", fontSize = 12.sp, color = AppMuted) } } }
+        NativeCard { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("GitHub للبناء", fontSize = 17.sp); Text("${if (GitHubTokenStore.read(LocalContext.current).isBlank()) "غير مربوط" else "رمز وصول محفوظ مشفراً"}", fontSize = 12.sp, color = AppMuted) }; TextButton(onClick = onGitHub) { Text("إدارة") } } }
         NativeCard { Row(Modifier.fillMaxWidth().clickable(onClick = onInspector), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Security, null); Spacer(Modifier.width(13.dp)); Column { Text("فاحص الحزم", fontSize = 17.sp); Text("فحص ملفات APK وAAB", fontSize = 12.sp, color = AppMuted) } } }
-        NativeCard { Row(verticalAlignment = Alignment.CenterVertically) { AppLogo(Modifier.size(43.dp), true); Spacer(Modifier.width(12.dp)); Column { Text("Web2APK Studio", fontSize = 17.sp); Text("1.1.0 · تطبيق Android أصلي", fontSize = 12.sp, color = AppMuted) } } }
+        NativeCard { Row(verticalAlignment = Alignment.CenterVertically) { AppLogo(Modifier.size(43.dp), true); Spacer(Modifier.width(12.dp)); Column { Text("Web2APK Studio", fontSize = 17.sp); Text("1.2.0 · تطبيق Android أصلي", fontSize = 12.sp, color = AppMuted) } } }
     }
 }
 
 private fun xmlEscape(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
 private fun javaString(value: String) = org.json.JSONObject.quote(value)
 
-private suspend fun writeProjectZip(context: android.content.Context, destination: Uri, b: AppBuild) {
-    val stream = context.contentResolver.openOutputStream(destination) ?: error("تعذر فتح ملف الإخراج")
-    ZipOutputStream(BufferedOutputStream(stream)).use { zip ->
+internal suspend fun createProjectZip(context: android.content.Context, b: AppBuild): ByteArray {
+    val output = ByteArrayOutputStream()
+    ZipOutputStream(BufferedOutputStream(output)).use { zip ->
         fun text(path: String, value: String) { zip.putNextEntry(ZipEntry(path)); zip.write(value.toByteArray(Charsets.UTF_8)); zip.closeEntry() }
         val gradleTasks = when (b.format) { "apk" -> "assembleDebug"; "aab" -> "bundleDebug"; else -> "assembleDebug bundleDebug" }
         text("settings.gradle.kts", "pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }\nrootProject.name = \"converted-site\"\ninclude(\":app\")\n")
@@ -416,6 +474,7 @@ public class MainActivity extends Activity{WebView w;public void onCreate(Bundle
         text("README.md", "# ${b.name}\n\nAndroid WebView project generated by Web2APK Studio.\n\nPush this project to GitHub; Actions builds the selected Android packages.\n\nPackage: `${b.packageName}`\n\nThe CI output is debug-signed for testing.\n")
         text(".github/workflows/build.yml", "name: Android packages\non:\n  push:\n    branches: [main, master]\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-java@v4\n        with:\n          distribution: temurin\n          java-version: '17'\n      - uses: gradle/actions/setup-gradle@v4\n      - run: gradle $gradleTasks\n      - uses: actions/upload-artifact@v4\n        with:\n          name: converted-app\n          path: |\n            app/build/outputs/apk/debug/*.apk\n            app/build/outputs/bundle/debug/*.aab\n")
     }
+    return output.toByteArray()
 }
 
 private fun inspectPackage(context: android.content.Context, uri: Uri): String = runCatching {
