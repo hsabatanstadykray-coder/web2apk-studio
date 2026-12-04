@@ -158,12 +158,12 @@ class NativeActivity : ComponentActivity() {
                         )
                         tab == "inspect" -> InspectorScreen(
                             onPick = { inspectorPicker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream", "application/zip")) },
-                            onRotate = { message = "أنشئ مفتاح إصدار خاصاً في إعدادات GitHub قبل النشر التجاري." }
+                            onSigningInfo = { message = "أنشئ مفتاح إصدار خاصاً في إعدادات GitHub قبل النشر التجاري." }
                         )
                         else -> SettingsScreen(dark,
                             onDark = { dark = !dark; prefs.edit().putBoolean("dark", dark).apply() },
                             onClear = { projects = emptyList(); builds = emptyList(); NativeRepository.saveProjects(context, projects); NativeRepository.saveBuilds(context, builds); message = "تم مسح البيانات المحلية" },
-                            onInspect = { tab = "inspect" }
+                            onInspector = { tab = "inspect" }
                         )
                     }
                 }
