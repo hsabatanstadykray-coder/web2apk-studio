@@ -206,7 +206,7 @@ class NativeActivity : ComponentActivity() {
                 Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp, start = 16.dp, end = 16.dp), shape = RoundedCornerShape(18.dp), color = Color(0xFF292D33), shadowElevation = 7.dp) { Text(message, color = Color.White, modifier = Modifier.padding(horizontal = 18.dp, vertical = 13.dp), fontSize = 13.sp) }
             }
             if (tokenDialog) GitHubTokenDialog(tokenDraft, { tokenDraft = it }, onDismiss = { tokenDialog = false }, onSave = {
-                token = it.trim(); GitHubTokenStore.write(context, token); tokenDialog = false
+                token = tokenDraft.trim(); GitHubTokenStore.write(context, token); tokenDialog = false
                 pendingBuild?.let { b -> startRemoteBuild(context, token, b, scope,
                     onStage = { building = true; buildStage = it },
                     onSuccess = { output -> building = false; downloads = output; if (output.isEmpty()) message = "اكتمل البناء لكن لم يعثر على ملفات APK/AAB." },
